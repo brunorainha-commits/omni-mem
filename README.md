@@ -76,7 +76,7 @@ The installer backs up your existing configs (`*.pre-omnimem-*.bak`) and wires:
 * **Claude Code:** `~/.claude/settings.json` (hooks) + `~/.claude.json` (MCP server)
 * **OpenAI Codex:** `~/.codex/hooks.json` (strict `HooksFile` schema) + `~/.codex/config.toml` (`[features] hooks = true` + `[mcp_servers.omni-mem]`)
 
-> **Codex note:** On first launch after installing hooks, Codex asks for a one-time trust approval for `~/.codex/hooks.json`.
+> **Codex Hook Trust (required once):** Codex loads `~/.codex/hooks.json` with `trustStatus: "untrusted"` by default and skips untrusted handlers silently (even though the `omni-mem` MCP server connects immediately). After restarting Codex Desktop, open **Settings → Hooks** and click **Trust** on the 4 Omni-Mem hooks (`SessionStart`, `UserPromptSubmit`, `Stop`, `PreCompact`). For non-interactive Codex CLI automation, `--dangerously-bypass-hook-trust` is also supported by Codex.
 
 Verify installation and optionally backfill existing history from all 3 agents:
 

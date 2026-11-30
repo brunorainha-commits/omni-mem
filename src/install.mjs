@@ -222,6 +222,7 @@ async function main() {
     dryRun: opts.dryRun,
     installDir,
     results: {},
+    notes: [],
   };
 
   if (opts.targets.has("antigravity")) {
@@ -232,12 +233,18 @@ async function main() {
   }
   if (opts.targets.has("codex")) {
     summary.results.codex = installCodex(installDir, opts.dryRun);
+    summary.notes.push(
+      "Codex Desktop: open Settings -> Hooks and approve/trust the 4 Omni-Mem hooks (SessionStart, UserPromptSubmit, Stop, PreCompact); Codex keeps new hooks in trustStatus=untrusted until approved."
+    );
   }
 
   console.log(JSON.stringify(summary, null, 2));
   if (!opts.dryRun) {
+    const codexStep = opts.targets.has("codex")
+      ? `\n  Codex Desktop: open Settings -> Hooks and click Trust on the 4 Omni-Mem hooks (SessionStart, UserPromptSubmit, Stop, PreCompact)`
+      : "";
     console.log(
-      `\nNext steps:\n  node --no-warnings "${path.join(installDir, "src", "cli.mjs")}" doctor\n  node --no-warnings "${path.join(installDir, "src", "cli.mjs")}" ingest-history 30\n`
+      `\nNext steps:${codexStep}\n  node --no-warnings "${path.join(installDir, "src", "cli.mjs")}" doctor\n  node --no-warnings "${path.join(installDir, "src", "cli.mjs")}" ingest-history 30\n`
     );
   }
 }
