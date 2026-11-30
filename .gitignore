@@ -1,0 +1,12 @@
+*.db
+*.db-wal
+*.db-shm
+*.log
+*.bak
+dashboard.html
+.env
+.env.*
+node_modules/
+_v*_test_*/
+.DS_Store
+Thumbs.db

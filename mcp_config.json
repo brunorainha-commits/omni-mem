@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "core": {
+      "command": "node",
+      "args": [
+        "--no-warnings",
+        "${PLUGIN_ROOT}/src/mcp-server.mjs"
+      ]
+    }
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "name": "omni-mem",
+  "displayName": "Omni-Mem",
+  "version": "2.0.0",
+  "description": "Autonomous cross-agent persistent memory (Antigravity, Claude Code, and OpenAI Codex) powered by local SQLite FTS5 + bilingual synonyms + 3-gram typo rescue, Git branch & file-drift awareness, self-resolving open loops, O(1) hard caps, 24h Auto-GC, optional detached LLM distiller, on-demand HTML dashboard, and MCP tools.",
+  "logo": "assets/logo.svg",
+  "author": {
+    "name": "Bruno Rainha",
+    "url": "https://github.com/brunorainha-commits"
+  },
+  "homepage": "https://github.com/brunorainha-commits/omni-mem",
+  "repository": "https://github.com/brunorainha-commits/omni-mem",
+  "suggestedPrompts": [
+    "Mostre o status e as estatísticas do omni-mem nos 3 agentes",
+    "Busque na memória cross-agent as últimas decisões deste projeto",
+    "Execute o diagnóstico do omni-mem e gere o dashboard visual"
+  ]
+}

@@ -1,0 +1,25 @@
+{
+  "omni-mem": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "node --no-warnings -e \"var f=require('fs'),p=require('path'),o=require('os'),u=require('url'),e=process.env,hit=0;for(var d of[e.PLUGIN_ROOT,e.AGY_PLUGIN_ROOT,'.',p.join(o.homedir(),'.gemini','config','plugins','omni-mem')]){if(d){var s=p.resolve(d,'src','hook.mjs');if(f.existsSync(s)){hit=1;process.argv=['node',s,'--agent','antigravity','--event','SessionStart'];import(u.pathToFileURL(s).href).catch(function(){process.stdout.write('{}')});break;}}}if(hit===0)process.stdout.write('{}')\"",
+        "timeout": 8
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node --no-warnings -e \"var f=require('fs'),p=require('path'),o=require('os'),u=require('url'),e=process.env,hit=0;for(var d of[e.PLUGIN_ROOT,e.AGY_PLUGIN_ROOT,'.',p.join(o.homedir(),'.gemini','config','plugins','omni-mem')]){if(d){var s=p.resolve(d,'src','hook.mjs');if(f.existsSync(s)){hit=1;process.argv=['node',s,'--agent','antigravity','--event','PreInvocation'];import(u.pathToFileURL(s).href).catch(function(){process.stdout.write('{}')});break;}}}if(hit===0)process.stdout.write('{}')\"",
+        "timeout": 5
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "node --no-warnings -e \"var f=require('fs'),p=require('path'),o=require('os'),u=require('url'),e=process.env,hit=0;for(var d of[e.PLUGIN_ROOT,e.AGY_PLUGIN_ROOT,'.',p.join(o.homedir(),'.gemini','config','plugins','omni-mem')]){if(d){var s=p.resolve(d,'src','hook.mjs');if(f.existsSync(s)){hit=1;process.argv=['node',s,'--agent','antigravity','--event','Stop'];import(u.pathToFileURL(s).href).catch(function(){process.stdout.write(JSON.stringify({decision:'allow'}))});break;}}}if(hit===0)process.stdout.write(JSON.stringify({decision:'allow'}))\"",
+        "timeout": 10
+      }
+    ]
+  }
+}

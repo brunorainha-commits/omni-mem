@@ -1,0 +1,37 @@
+{
+  "name": "omni-mem",
+  "version": "2.0.0",
+  "description": "Autonomous cross-agent persistent memory for Antigravity, Claude Code, and OpenAI Codex — zero daemon, zero OAuth, zero SaaS. Powered by Node.js built-in SQLite FTS5.",
+  "type": "module",
+  "license": "MIT",
+  "author": "Bruno Rainha <https://github.com/brunorainha-commits>",
+  "homepage": "https://github.com/brunorainha-commits/omni-mem",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/brunorainha-commits/omni-mem.git"
+  },
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "bin": {
+    "omnimem": "./src/cli.mjs"
+  },
+  "scripts": {
+    "install:agents": "node --no-warnings src/install.mjs",
+    "doctor": "node --no-warnings src/cli.mjs doctor",
+    "audit": "node --no-warnings src/cli.mjs audit",
+    "gc": "node --no-warnings src/cli.mjs gc",
+    "report": "node --no-warnings src/cli.mjs report"
+  },
+  "keywords": [
+    "ai-agents",
+    "memory",
+    "mcp",
+    "sqlite",
+    "fts5",
+    "claude-code",
+    "codex",
+    "antigravity",
+    "hooks"
+  ]
+}
