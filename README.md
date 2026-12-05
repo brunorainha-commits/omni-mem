@@ -1,4 +1,4 @@
-# Omni-Mem v2.0
+# Omni-Mem v2.1
 
 **Autonomous, cross-agent persistent memory for [Antigravity](https://antigravity.google), [Claude Code](https://code.claude.com), and [OpenAI Codex](https://openai.com/codex).**
 
@@ -16,7 +16,7 @@ Most coding-agent memory plugins fail in one of three ways:
 
 **Omni-Mem** solves all three via a single local SQLite database (`~/.omni-mem/memory.db`) wired natively into the lifecycle hooks **and** MCP layers of all three coding agents.
 
-| Capability | `claude-mem` | `server-memory` (MCP) | **Omni-Mem v2.0** |
+| Capability | `claude-mem` | `server-memory` (MCP) | **Omni-Mem v2.1** |
 | :--- | :---: | :---: | :---: |
 | Antigravity + Claude Code + Codex shared brain | ❌ | Manual | **✅ Autonomous** |
 | Works with custom proxies / any model / offline | ❌ (requires Anthropic OAuth) | ✅ | **✅ 100% local** |
@@ -49,10 +49,10 @@ Most coding-agent memory plugins fail in one of three ways:
 ### Key Features
 
 * **4-Layer Autonomous Lifecycle:**
-  1. **`SessionStart`**: Injects `<omni-mem>` with open loops (`todo`), pinned rules, top project decisions/bugfixes (with real-time `[drift: <file> movido/removido]` alerts), cross-agent handoffs, and global preferences — hard-capped to `3400` chars.
-  2. **`PreInvocation` / `UserPromptSubmit`**: Captures inline user directives immediately (*"sempre..."*, *"nunca..."*, *"lembra que..."*, *"always..."*, *"never..."*) and injects `<omni-mem-recall>` **only** when the prompt passes a strict lexical + bilingual synonym + 3-gram Dice typo gate. Short-circuits repeated tool-loop invocations with `{}` to protect prompt caching.
-  3. **`Stop` / `PreCompact`**: Incrementally reads transcript deltas by `byte_offset` across Antigravity (`transcript_full.jsonl`), Claude Code (`.claude/projects/*.jsonl`), and Codex (`rollout-*.jsonl`, ignoring `guardian_review` and internal subagents). Auto-resolves open `todo`s when a later turn fixes or ships them.
-  4. **Stdio MCP Server + CLI + On-Demand HTML Dashboard**: 9 lazy-loaded MCP tools (opening and closing SQLite per call so WAL checkpoints never block) plus `omnimem report --open` for an interactive dark-mode local dashboard (`~/.omni-mem/dashboard.html`).
+  1. **`SessionStart`**: Injects `<omni-mem>` with open loops (`todo`), pinned rules, top project decisions/bugfixes (with real-time `[drift: <file> movido/removido]` alerts and automatic drift-aware ranking + age-decayed `access_count`), cross-agent handoffs, and global preferences — hard-capped to `3400` chars.
+  2. **`PreInvocation` / `UserPromptSubmit`**: Captures inline user directives immediately (*"sempre..."*, *"nunca..."*, *"lembra que..."*, *"use X em vez de Y"*, *"always..."*, *"never..."*) and injects `<omni-mem-recall>` **only** when the prompt passes a strict lexical + bilingual synonym + 3-gram Dice typo gate — including **cross-project JIT recall** whenever the prompt explicitly names another tracked project. Short-circuits repeated tool-loop invocations with `{}` to protect prompt caching.
+  3. **`Stop` / `PreCompact`**: Incrementally reads transcript deltas by `byte_offset` across Antigravity (`transcript_full.jsonl`), Claude Code (`.claude/projects/*.jsonl`), and Codex (`rollout-*.jsonl`, ignoring `guardian_review` and internal subagents). **Auto-routes** memories to the real project inferred from modified files (eliminating cross-project leakage & false drift), extracts clean exception lines instead of raw shell wrappers, upgrades weak greeting handoff titles automatically, and auto-resolves open `todo`s when a later turn fixes or ships them.
+  4. **Stdio MCP Server + CLI + Auto-Refreshed HTML Dashboard**: 9 lazy-loaded MCP tools (opening and closing SQLite per call so WAL checkpoints never block) plus `omnimem report --open` (and automatic refresh after every Auto-GC) for an interactive dark-mode local dashboard (`~/.omni-mem/dashboard.html`).
 * **Anti-Snowball $O(1)$ Engine:**
   * Per-project hard caps: `80` non-pinned core memories, `12` session handoffs, `8` open todos (pinned rules/preferences are immortal).
   * Entity/topic superseding (`status = 'superseded'`, `superseded_by = new_id`) prevents conflicting legacy bugfixes from piling up.
@@ -94,7 +94,8 @@ node --no-warnings ~/.gemini/config/plugins/omni-mem/src/cli.mjs report --open
 omnimem doctor                 # Verify DB, FTS5, and all 3 agent integrations
 omnimem status                 # Counts by agent, kind, project, DB & WAL size
 omnimem audit [dir]            # Cap utilization, noise candidates, last Auto-GC
-omnimem gc                     # Run full garbage collection & WAL truncate now
+omnimem gc [--deep]            # Run garbage collection, purge ghost sessions, refresh dashboard & truncate WAL
+omnimem done <id...>           # Mark open todo/loop(s) as resolved
 omnimem report [--open]        # Generate self-contained ~/.omni-mem/dashboard.html
 omnimem preview [dir]          # Preview exact SessionStart injection (branch + drift)
 omnimem search "<query>"       # Hybrid FTS5 + synonym + typo search

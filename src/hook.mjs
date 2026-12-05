@@ -1,14 +1,18 @@
 #!/usr/bin/env node
-// omni-mem v2.0: Unified autonomous lifecycle hook router for Antigravity, Claude Code, and OpenAI Codex
+// omni-mem v2.1: Unified autonomous lifecycle hook router for Antigravity, Claude Code, and OpenAI Codex
 import { spawn } from "node:child_process";
 import crypto from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { generateDashboard } from "./dashboard.mjs";
 import {
   closeDb,
+  findMentionedProjects,
   getBootContext,
   getMemoryDriftMap,
+  getProjectNamesMap,
   getSessionState,
+  inferProjectFromFiles,
   maybeAutoGc,
   openDb,
   searchMemories,
@@ -17,7 +21,7 @@ import {
 } from "./db.mjs";
 import { extractInlineUserMemories, harvestEventsIntoDb } from "./extractor.mjs";
 import { parseTranscriptLines, readTranscriptDelta } from "./parsers.mjs";
-import { loadConfig, logError, resolveProject } from "./paths.mjs";
+import { loadConfig, logError, normalizeRelativeFile, resolveProject } from "./paths.mjs";
 import { stripInjectedWrappers } from "./redact.mjs";
 import {
   renderJitRecallContext,
@@ -186,7 +190,10 @@ async function main() {
     // ─── 1. SESSION START: Autonomous Boot Context + Open Loops + File Drift ───
     if (event === "SessionStart") {
       upsertProject(db, project, agent);
-      const boot = getBootContext(db, project.projectKey, cfg, { branch: project.branch });
+      const boot = getBootContext(db, project.projectKey, cfg, {
+        branch: project.branch,
+        projectRoot: project.rootPath,
+      });
       const allIds = [
         ...(boot.openTodos || []),
         ...(boot.projectCore || []),
@@ -203,23 +210,26 @@ async function main() {
 
       if (sessionId) {
         const prev = getSessionState(db, sessionId);
-        const mergedIds = Array.from(
-          new Set([...(prev?.injectedIds || []), ...injectedIds])
-        );
-        upsertSessionState(db, {
-          sessionId,
-          agent,
-          projectKey: project.projectKey,
-          transcriptPath,
-          injectedIds: mergedIds,
-        });
+        // Avoid writing ghost session rows for transient Codex subagents that have no transcriptPath
+        if (transcriptPath || prev || agent === "antigravity") {
+          const mergedIds = Array.from(
+            new Set([...(prev?.injectedIds || []), ...injectedIds])
+          );
+          upsertSessionState(db, {
+            sessionId,
+            agent,
+            projectKey: project.projectKey,
+            transcriptPath,
+            injectedIds: mergedIds,
+          });
+        }
       }
 
       emitResponse(agent, event, text);
       return;
     }
 
-    // ─── 2. PRE-INVOCATION / USER PROMPT SUBMIT: Hybrid Lexical + Typo JIT Recall ───
+    // ─── 2. PRE-INVOCATION / USER PROMPT SUBMIT: Hybrid Lexical + Typo + Cross-Project JIT Recall ───
     if (event === "PreInvocation" || event === "UserPromptSubmit") {
       const prompt = extractPromptText(payload);
       if (!prompt || prompt.length < 4) {
@@ -251,9 +261,11 @@ async function main() {
       let recallText = "";
       let newlyInjected = [];
       if (prompt.length >= 16) {
+        const extraProjectKeys = findMentionedProjects(db, prompt, project.projectKey);
         const hits = searchMemories(db, {
           query: prompt,
           projectKey: project.projectKey,
+          extraProjectKeys,
           branch: project.branch,
           limit: cfg.maxJitRecallMemories,
           includeGlobal: true,
@@ -270,7 +282,9 @@ async function main() {
           );
           const rendered = renderJitRecallContext({
             memories: hits,
+            currentProjectKey: project.projectKey,
             currentBranch: project.branch,
+            projectNamesMap: extraProjectKeys.length ? getProjectNamesMap(db) : null,
             driftMap,
             maxChars: cfg.jitRecallMaxChars,
           });
@@ -279,7 +293,10 @@ async function main() {
         }
       }
 
-      if (sessionId) {
+      if (
+        sessionId &&
+        (transcriptPath || prev || agent === "antigravity" || newlyInjected.length > 0)
+      ) {
         upsertSessionState(db, {
           sessionId,
           agent,
@@ -325,10 +342,27 @@ async function main() {
             return;
           }
 
-          const effectiveProject =
+          const baseProject =
             events.detectedCwd && project.projectKey === "__global__"
               ? resolveProject(events.detectedCwd)
               : project;
+          // Auto-route to the true project if modified files belong to another registered repo
+          const effectiveProject =
+            inferProjectFromFiles(db, events.rawFilesModified, baseProject) || baseProject;
+          if (
+            effectiveProject.projectKey !== project.projectKey &&
+            effectiveProject.rootPath &&
+            Array.isArray(events.rawFilesModified) &&
+            events.rawFilesModified.length
+          ) {
+            events.filesModified = Array.from(
+              new Set(
+                events.rawFilesModified
+                  .map((rf) => normalizeRelativeFile(rf, effectiveProject.rootPath))
+                  .filter(Boolean)
+              )
+            );
+          }
           harvestedProjectKey = effectiveProject.projectKey;
 
           const harvested = harvestEventsIntoDb(db, {
@@ -390,7 +424,14 @@ async function main() {
       }
 
       try {
-        maybeAutoGc(db);
+        const gcRes = maybeAutoGc(db);
+        if (gcRes) {
+          try {
+            generateDashboard(db);
+          } catch (dashErr) {
+            logError("hook:auto_dashboard", dashErr);
+          }
+        }
       } catch (gcErr) {
         logError("hook:auto_gc", gcErr);
       }

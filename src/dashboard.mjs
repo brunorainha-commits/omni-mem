@@ -51,7 +51,7 @@ export function generateDashboard(db, outPath = DASHBOARD_PATH) {
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>Omni-Mem v2.0 — Cross-Agent Memory Inspector</title>
+<title>Omni-Mem v2.1 — Cross-Agent Memory Inspector</title>
 <style>
   :root {
     --bg: #0b0e14; --panel: #131823; --panel2: #192030; --border: #263147;
@@ -109,7 +109,7 @@ export function generateDashboard(db, outPath = DASHBOARD_PATH) {
 <div class="wrap">
   <header>
     <div>
-      <h1>Omni-Mem v2.0 — Cross-Agent Memory</h1>
+      <h1>Omni-Mem v2.1 — Cross-Agent Memory</h1>
       <div class="sub" id="subline"></div>
     </div>
     <div class="sub">Zero Daemon · SQLite WAL + FTS5 · Antigravity + Claude Code + Codex</div>

@@ -24,15 +24,31 @@ function fmtAge(tsMs) {
   return `${d}d`;
 }
 
-function fmtLine(mem, { includeAgent = true, currentBranch = "", driftMap = null } = {}) {
+function fmtLine(
+  mem,
+  {
+    includeAgent = true,
+    currentProjectKey = "",
+    currentBranch = "",
+    projectNamesMap = null,
+    driftMap = null,
+  } = {}
+) {
   const badge = KIND_BADGE[mem.kind] || mem.kind.toUpperCase();
   const ag = includeAgent && mem.agent ? `${mem.agent}` : "";
+  const crossProj =
+    currentProjectKey &&
+    mem.project_key &&
+    mem.project_key !== currentProjectKey &&
+    mem.project_key !== GLOBAL_PROJECT_KEY
+      ? projectNamesMap?.get(mem.project_key) || path.posix.basename(mem.project_key)
+      : "";
   const age = fmtAge(mem.updated_at);
   const br =
     mem.branch && currentBranch && mem.branch !== currentBranch
       ? `@${mem.branch}`
       : "";
-  const meta = [badge, ag, age + br].filter(Boolean).join("|");
+  const meta = [badge, ag, crossProj, age + br].filter(Boolean).join("|");
 
   const titleBase = String(mem.title || "").replace(/…$/, "").trim();
   const contentStr = String(mem.content || "").trim();
@@ -116,14 +132,27 @@ export function renderSessionStartContext({
   return { text: lines.join("\n"), injectedIds };
 }
 
-export function renderJitRecallContext({ memories, currentBranch = "", driftMap = null, maxChars = 1400 }) {
+export function renderJitRecallContext({
+  memories,
+  currentProjectKey = "",
+  currentBranch = "",
+  projectNamesMap = null,
+  driftMap = null,
+  maxChars = 1400,
+}) {
   if (!memories || !memories.length) return { text: "", injectedIds: [] };
   const lines = [`<omni-mem-recall reason="relevant-to-current-prompt">`];
   const injectedIds = [];
   let chars = lines[0].length + 20;
 
   for (const m of memories) {
-    const line = fmtLine(m, { includeAgent: true, currentBranch, driftMap });
+    const line = fmtLine(m, {
+      includeAgent: true,
+      currentProjectKey,
+      currentBranch,
+      projectNamesMap,
+      driftMap,
+    });
     if (chars + line.length + 2 > maxChars) break;
     lines.push(line);
     injectedIds.push(m.id);

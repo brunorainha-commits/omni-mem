@@ -8,7 +8,10 @@ import {
   DB_PATH,
   GLOBAL_PROJECT_KEY,
   ensureDataDirs,
+  findGitRoot,
   loadConfig,
+  normalizeFsPath,
+  resolveProject,
 } from "./paths.mjs";
 import { cleanText, redactSecrets } from "./redact.mjs";
 
@@ -603,7 +606,7 @@ export function saveMemory(db, input) {
 }
 
 // Auto-close matching open loops (kind='todo') when a fix/decision/approval lands on the same topic/file
-export function resolveMatchingTodos(db, { projectKey, text = "", entities = [], resolvedById = null, timestamp = 0 }) {
+export function resolveMatchingTodos(db, { projectKey, text = "", entities = [], resolvedById = null, timestamp = 0, explicitClosure = false }) {
   if (!projectKey || projectKey === GLOBAL_PROJECT_KEY) return [];
   const activeTodos = db
     .prepare(
@@ -616,7 +619,10 @@ export function resolveMatchingTodos(db, { projectKey, text = "", entities = [],
   const now = timestamp || Date.now();
   const resTokens = normalizeTokens(text);
   const resTech = extractTechnicalTokens(`${text} ${entities.join(" ")}`);
-  const entLow = new Set(entities.map((e) => e.toLowerCase()));
+  const codeFiles = entities
+    .filter((e) => typeof e === "string" && /\.[a-z0-9]{1,5}$/i.test(e))
+    .map((e) => e.toLowerCase());
+  const entLow = new Set(entities.map((e) => String(e || "").toLowerCase()));
   const closed = [];
   const upd = db.prepare(
     `UPDATE memories SET status = 'superseded', superseded_by = ?, updated_at = ? WHERE id = ?`
@@ -627,7 +633,23 @@ export function resolveMatchingTodos(db, { projectKey, text = "", entities = [],
     const tTech = extractTechnicalTokens(`${todo.title} ${todo.content} ${todo.tags}`);
     const sharedTech = resTech.filter((t) => tTech.includes(t) || entLow.has(t));
     const sim = jaccardSimilarity(resTokens, tTokens);
-    if (sim >= 0.38 || (sharedTech.length >= 1 && sim >= 0.16)) {
+
+    const todoRelFiles = db
+      .prepare(`SELECT dst_entity FROM relations WHERE src_memory_id = ? AND rel = 'touches'`)
+      .all(todo.id)
+      .map((r) => String(r.dst_entity || "").toLowerCase());
+    const sharedCodeFile = codeFiles.some(
+      (cf) =>
+        todoRelFiles.includes(cf) ||
+        String(todo.tags || "").toLowerCase().includes(cf) ||
+        String(todo.content || "").toLowerCase().includes(path.posix.basename(cf))
+    );
+
+    if (
+      sim >= 0.38 ||
+      (sharedTech.length >= 1 && sim >= 0.16) ||
+      (sharedCodeFile && (explicitClosure || sim >= 0.12))
+    ) {
       upd.run(resolvedById, now, todo.id);
       closed.push(todo.id);
     }
@@ -635,20 +657,171 @@ export function resolveMatchingTodos(db, { projectKey, text = "", entities = [],
   return closed;
 }
 
-export function getMemoryDriftMap(db, memoryIds, projectRoot) {
+export function completeTodo(db, id) {
+  const now = Date.now();
+  const row = db
+    .prepare(`SELECT id, kind, status, title FROM memories WHERE id = ?`)
+    .get(Number(id));
+  if (!row) return { completed: 0, id: Number(id), reason: "not_found" };
+  const res = db
+    .prepare(`UPDATE memories SET status = 'superseded', updated_at = ? WHERE id = ? AND status = 'active'`)
+    .run(now, Number(id));
+  return { completed: res.changes, id: Number(id), kind: row.kind, title: row.title };
+}
+
+export function getProjectNamesMap(db) {
+  const map = new Map();
+  const rows = db.prepare(`SELECT project_key, name FROM projects`).all();
+  for (const r of rows) {
+    if (r.project_key && r.name) map.set(r.project_key, r.name);
+  }
+  return map;
+}
+
+const GENERIC_PROJECT_NAMES = new Set([
+  "global",
+  "projetos",
+  "projects",
+  "project",
+  "workspace",
+  "codex",
+  "claude",
+  "antigravity",
+  "users",
+  "documents",
+  "desktop",
+  "temp",
+]);
+
+export function findMentionedProjects(db, prompt, currentProjectKey = "") {
+  if (!prompt || typeof prompt !== "string" || prompt.length < 5) return [];
+  const normPrompt = prompt
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase();
+  const collapsedPrompt = normPrompt.replace(/[-_]+/g, " ");
+
+  const rows = db
+    .prepare(
+      `SELECT project_key, name FROM projects
+       WHERE project_key != '__global__' AND project_key != ?
+       ORDER BY length(name) DESC`
+    )
+    .all(currentProjectKey || "");
+
+  const matched = [];
+  for (const r of rows) {
+    const rawName = String(r.name || "").trim();
+    const normName = rawName
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .toLowerCase();
+    if (normName.length < 5 || GENERIC_PROJECT_NAMES.has(normName)) continue;
+    const altName = normName.replace(/[-_]+/g, " ");
+    const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const rx1 = new RegExp(`(?:^|[^a-z0-9])${esc(normName)}(?:$|[^a-z0-9])`, "i");
+    const rx2 = new RegExp(`(?:^|[^a-z0-9])${esc(altName)}(?:$|[^a-z0-9])`, "i");
+    if (rx1.test(normPrompt) || rx2.test(collapsedPrompt)) {
+      if (!matched.includes(r.project_key)) matched.push(r.project_key);
+      if (matched.length >= 2) break;
+    }
+  }
+  return matched;
+}
+
+export function inferProjectFromFiles(db, rawFiles = [], fallbackProject = null) {
+  if (!Array.isArray(rawFiles) || !rawFiles.length) return fallbackProject;
+  const fallbackKey = fallbackProject?.projectKey || GLOBAL_PROJECT_KEY;
+  const fallbackRootLow = fallbackProject?.rootPath
+    ? normalizeFsPath(fallbackProject.rootPath).toLowerCase() + "/"
+    : "";
+
+  const registered = db
+    .prepare(
+      `SELECT project_key, root_path FROM projects
+       WHERE project_key != '__global__' AND length(project_key) >= 10
+       ORDER BY length(project_key) DESC`
+    )
+    .all();
+
+  const counts = new Map();
+  let fallbackHits = 0;
+
+  for (const rf of rawFiles) {
+    const norm = normalizeFsPath(rf);
+    if (!norm || !/^[A-Za-z]:\/|^\//.test(norm)) continue;
+    const low = norm.toLowerCase();
+    if (fallbackRootLow && low.startsWith(fallbackRootLow)) {
+      fallbackHits++;
+      continue;
+    }
+
+    let matchedKey = "";
+    for (const p of registered) {
+      const pLow = p.project_key.toLowerCase();
+      if (low.startsWith(pLow + "/")) {
+        matchedKey = p.root_path || p.project_key;
+        break;
+      }
+    }
+    if (!matchedKey) {
+      const gitRoot = findGitRoot(path.dirname(norm));
+      if (gitRoot && gitRoot.toLowerCase() !== fallbackKey) {
+        matchedKey = gitRoot;
+      }
+    }
+    if (matchedKey) {
+      const resolvedKey = matchedKey.toLowerCase();
+      if (resolvedKey === fallbackKey) {
+        fallbackHits++;
+      } else {
+        const entry = counts.get(resolvedKey) || { root: matchedKey, count: 0 };
+        entry.count++;
+        counts.set(resolvedKey, entry);
+      }
+    }
+  }
+
+  let best = null;
+  for (const entry of counts.values()) {
+    if (!best || entry.count > best.count) best = entry;
+  }
+
+  if (
+    best &&
+    (fallbackKey === GLOBAL_PROJECT_KEY ||
+      best.count > fallbackHits ||
+      (fallbackHits === 0 && best.count >= 1))
+  ) {
+    return resolveProject(best.root);
+  }
+  return fallbackProject;
+}
+
+export function getMemoryDriftMap(db, memoryIds, fallbackProjectRoot = "") {
   const driftMap = new Map();
-  if (!projectRoot || !memoryIds?.length) return driftMap;
+  if (!memoryIds?.length) return driftMap;
   const placeholders = memoryIds.map(() => "?").join(",");
   const rows = db
     .prepare(
-      `SELECT src_memory_id, dst_entity FROM relations
-       WHERE rel = 'touches' AND src_memory_id IN (${placeholders})`
+      `SELECT r.src_memory_id, r.dst_entity, m.project_key, p.root_path
+       FROM relations r
+       JOIN memories m ON m.id = r.src_memory_id
+       LEFT JOIN projects p ON p.project_key = m.project_key
+       WHERE r.rel = 'touches' AND r.src_memory_id IN (${placeholders})`
     )
     .all(...memoryIds);
   for (const r of rows) {
     const ent = r.dst_entity;
     if (!ent || /^https?:\/\//i.test(ent)) continue;
-    const full = path.isAbsolute(ent) ? ent : path.join(projectRoot, ent);
+    const baseRoot =
+      (r.root_path && fs.existsSync(r.root_path) ? r.root_path : "") ||
+      (r.project_key && r.project_key !== GLOBAL_PROJECT_KEY && fs.existsSync(r.project_key)
+        ? r.project_key
+        : "") ||
+      fallbackProjectRoot;
+    if (!baseRoot && !path.isAbsolute(ent)) continue;
+    const full = path.isAbsolute(ent) ? ent : path.join(baseRoot, ent);
     let exists = true;
     try {
       exists = fs.existsSync(full);
@@ -690,7 +863,9 @@ function computeRetentionValue(row, now, cfg) {
   const ageDays = Math.max(0, (now - row.updated_at) / 86400000);
   const halfLife = cfg.halfLifeDays[row.kind] || 60;
   const decay = Math.exp(-Math.LN2 * (ageDays / halfLife));
-  const accessBoost = Math.min(0.25, 0.05 * Math.log1p(row.access_count || 0));
+  // Log-dampened & age-decayed access boost prevents old high-hit rows from monopolizing boot slots forever
+  const accessBoost =
+    Math.min(0.14, 0.03 * Math.log1p(row.access_count || 0)) * (0.25 + 0.75 * decay);
   const pinBoost = row.pinned ? 1.0 : 0;
   return (row.salience || 0.6) * (0.4 + 0.6 * decay) + accessBoost + pinBoost;
 }
@@ -742,16 +917,21 @@ function evaluateLexicalOverlap(queryTokens, queryTech, synTokens, row) {
   return { matched, fuzzyMatched, synMatched, matchedTech, effectiveMatched, coverage };
 }
 
-function computeScore(row, { projectKey, branch = "", bm25Raw, now, cfg, lexical = null, strictLexical = false }) {
+function computeScore(
+  row,
+  { projectKey, extraProjectKeys = [], branch = "", bm25Raw, now, cfg, lexical = null, strictLexical = false }
+) {
   const bm25Norm = bm25Raw !== null ? 1 / (1 + Math.abs(bm25Raw) * 0.35) : 0.35;
   const ageDays = Math.max(0, (now - row.updated_at) / 86400000);
   const halfLife = cfg.halfLifeDays[row.kind] || 60;
   const recency = Math.exp(-Math.LN2 * (ageDays / halfLife));
-  const accessBoost = Math.min(0.12, 0.03 * Math.log1p(row.access_count || 0));
+  const accessBoost =
+    Math.min(0.1, 0.025 * Math.log1p(row.access_count || 0)) * (0.25 + 0.75 * recency);
   const pinBoost = row.pinned ? 0.1 : 0;
   const branchBoost = branch && row.branch && row.branch === branch ? 0.08 : 0;
   let scopeBoost = 0;
   if (projectKey && row.project_key === projectKey) scopeBoost = 0.14;
+  else if (extraProjectKeys.includes(row.project_key)) scopeBoost = 0.14;
   else if (row.project_key === GLOBAL_PROJECT_KEY) scopeBoost = 0.06;
 
   if (strictLexical && lexical) {
@@ -787,6 +967,7 @@ export function searchMemories(
   {
     query = "",
     projectKey = "",
+    extraProjectKeys = [],
     branch = "",
     kinds = null,
     limit = 10,
@@ -809,6 +990,20 @@ export function searchMemories(
     return [];
   }
 
+  const scopedKeys = [];
+  if (projectKey) {
+    scopedKeys.push(projectKey);
+    for (const ek of extraProjectKeys || []) {
+      if (ek && !scopedKeys.includes(ek)) scopedKeys.push(ek);
+    }
+    if (includeGlobal && !scopedKeys.includes(GLOBAL_PROJECT_KEY)) {
+      scopedKeys.push(GLOBAL_PROJECT_KEY);
+    }
+  }
+  const scopeClause = scopedKeys.length
+    ? `AND m.project_key IN (${scopedKeys.map(() => "?").join(",")})`
+    : "";
+
   const rows = [];
   const seenIds = new Set();
 
@@ -820,17 +1015,11 @@ export function searchMemories(
         JOIN memories m ON m.id = memories_fts.rowid
         WHERE memories_fts MATCH ?
           AND m.status = 'active'
-          ${
-            projectKey
-              ? includeGlobal
-                ? "AND (m.project_key = ? OR m.project_key = '__global__')"
-                : "AND m.project_key = ?"
-              : ""
-          }
+          ${scopeClause}
         ORDER BY rank
         LIMIT 80
       `;
-      const params = projectKey ? [ftsQuery, projectKey] : [ftsQuery];
+      const params = [ftsQuery, ...scopedKeys];
       for (const r of db.prepare(sql).all(...params)) {
         rows.push(r);
         seenIds.add(r.id);
@@ -845,18 +1034,11 @@ export function searchMemories(
         SELECT m.*, NULL AS rank
         FROM memories m
         WHERE m.status = 'active'
-          ${
-            projectKey
-              ? includeGlobal
-                ? "AND (m.project_key = ? OR m.project_key = '__global__')"
-                : "AND m.project_key = ?"
-              : ""
-          }
+          ${scopeClause}
         ORDER BY m.updated_at DESC
-        LIMIT 100
+        LIMIT 120
       `;
-      const params = projectKey ? [projectKey] : [];
-      for (const r of db.prepare(sql).all(...params)) {
+      for (const r of db.prepare(sql).all(...scopedKeys)) {
         if (!seenIds.has(r.id)) {
           rows.push(r);
           seenIds.add(r.id);
@@ -868,18 +1050,11 @@ export function searchMemories(
       SELECT m.*, NULL AS rank
       FROM memories m
       WHERE m.status = 'active'
-        ${
-          projectKey
-            ? includeGlobal
-              ? "AND (m.project_key = ? OR m.project_key = '__global__')"
-              : "AND m.project_key = ?"
-            : ""
-        }
+        ${scopeClause}
       ORDER BY m.pinned DESC, m.salience DESC, m.updated_at DESC
       LIMIT 80
     `;
-    const params = projectKey ? [projectKey] : [];
-    rows.push(...db.prepare(sql).all(...params));
+    rows.push(...db.prepare(sql).all(...scopedKeys));
   }
 
   const kindSet = Array.isArray(kinds) && kinds.length ? new Set(kinds) : null;
@@ -900,6 +1075,7 @@ export function searchMemories(
 
     const score = computeScore(r, {
       projectKey,
+      extraProjectKeys,
       branch,
       bm25Raw: typeof r.rank === "number" ? r.rank : null,
       now,
@@ -924,7 +1100,7 @@ export function searchMemories(
   return top;
 }
 
-export function getBootContext(db, projectKey, cfg = loadConfig(), { branch = "" } = {}) {
+export function getBootContext(db, projectKey, cfg = loadConfig(), { branch = "", projectRoot = "" } = {}) {
   const now = Date.now();
   const projectCore =
     projectKey && projectKey !== GLOBAL_PROJECT_KEY
@@ -978,18 +1154,31 @@ export function getBootContext(db, projectKey, cfg = loadConfig(), { branch = ""
           )
           .all();
 
-  const scoreAndSort = (arr) =>
+  const coreDrift = getMemoryDriftMap(
+    db,
+    projectCore.map((r) => r.id),
+    projectRoot || (projectKey !== GLOBAL_PROJECT_KEY ? projectKey : "")
+  );
+
+  const scoreAndSort = (arr, driftMap = null) =>
     arr
-      .map((r) => ({
-        ...r,
-        score:
-          computeRetentionValue(r, now, cfg) +
-          (branch && r.branch && r.branch === branch ? 0.12 : 0),
-      }))
+      .map((r) => {
+        const driftPenalty = driftMap && !r.pinned && driftMap.has(r.id) ? 0.22 : 0;
+        return {
+          ...r,
+          score:
+            computeRetentionValue(r, now, cfg) +
+            (branch && r.branch && r.branch === branch ? 0.12 : 0) -
+            driftPenalty,
+        };
+      })
       .sort((a, b) => b.score - a.score);
 
   return {
-    projectCore: scoreAndSort(projectCore).slice(0, Math.max(6, cfg.maxSessionStartMemories - 5)),
+    projectCore: scoreAndSort(projectCore, coreDrift).slice(
+      0,
+      Math.max(6, cfg.maxSessionStartMemories - 5)
+    ),
     openTodos,
     globalCore: scoreAndSort(globalCore).slice(0, 6),
     recentSessions,
@@ -1134,7 +1323,7 @@ export function getTimeline(db, { projectKey = "", limit = 20 } = {}) {
 
 // Precision noise filter (does NOT match legitimate bold diagnoses!)
 const NOISE_CONTENT_RX =
-  /(enviad[oa] ao (?:caller|agente (?:pai|principal))|sent to parent agent|via `send_message`|File "<string>", line \d+|\[eval\]:\d+|No linha:\d+ caractere:\d+|No output from the command|Atomic edit aborted|cannot kill task|Command output:\s*False\b|aguardando o fim do|estou re-renderizando .* agora|validando os `?24`? frames .* para te entregar)/i;
+  /(enviad[oa] ao (?:caller|agente (?:pai|principal))|sent to parent agent|via `send_message`|File "<string>", line \d+|\[eval\]:\d+|No linha:\d+ caractere:\d+|No output from the command|Atomic edit aborted|cannot kill task|Command output:\s*False\b|aguardando o fim do|estou re-renderizando .* agora|validando os `?24`? frames .* para te entregar|The following is the Codex agent history added since your last approval|\.gemini\/antigravity\/brain\/|Fix \([^)]*\):\s*Command exited with code \d+|Captura bloqueios\/pend[eê]ncias)/i;
 
 export function runGarbageCollection(db, opts = {}) {
   const cfg = loadConfig();
@@ -1159,6 +1348,7 @@ export function runGarbageCollection(db, opts = {}) {
     purgedMemories: 0,
     purgedRelations: 0,
     purgedSessionCursors: 0,
+    purgedGhostSessions: 0,
   };
 
   // 1. Archive precision-matched noise (never touch pinned/rule/preference)
@@ -1265,22 +1455,43 @@ export function runGarbageCollection(db, opts = {}) {
     )
     .run().changes;
 
+  if (opts.deep) {
+    stats.purgedRelations += db
+      .prepare(
+        `DELETE FROM relations
+         WHERE dst_entity LIKE '%/.gemini/antigravity/brain/%'
+            OR dst_entity LIKE '%/.codex/.tmp/%'
+            OR dst_entity LIKE 'tmp/%'
+            OR dst_entity LIKE '%/tmp/%'`
+      )
+      .run().changes;
+  }
+
   const cursorCutoff = now - staleCursorDays * 86400000;
+  const ghostMaxAgeMs = opts.deep ? 60000 : 3600000;
   const allCursors = db
-    .prepare(`SELECT session_id, transcript_path, turn_count, goal, summary, updated_at FROM sessions`)
+    .prepare(`SELECT session_id, transcript_path, byte_offset, turn_count, goal, summary, updated_at FROM sessions`)
     .all();
   const delCursor = db.prepare(`DELETE FROM sessions WHERE session_id = ?`);
   for (const c of allCursors) {
     const missingFile = c.transcript_path && !fs.existsSync(c.transcript_path);
     const isEmptySubagentGhost =
       c.turn_count === 0 && !c.goal && !c.summary && now - c.updated_at > 60000;
+    const isZeroByteGhost =
+      (c.byte_offset || 0) === 0 &&
+      !c.transcript_path &&
+      !c.goal &&
+      !c.summary &&
+      now - c.updated_at > ghostMaxAgeMs;
     if (
       c.updated_at < cursorCutoff ||
       (missingFile && now - c.updated_at > 86400000) ||
-      isEmptySubagentGhost
+      isEmptySubagentGhost ||
+      isZeroByteGhost
     ) {
       delCursor.run(c.session_id);
       stats.purgedSessionCursors++;
+      if (isEmptySubagentGhost || isZeroByteGhost) stats.purgedGhostSessions++;
     }
   }
 

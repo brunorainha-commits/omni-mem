@@ -1,8 +1,10 @@
 #!/usr/bin/env node
-// omni-mem v2.0: Zero-dependency JSON-RPC 2.0 MCP Server (closes SQLite handle after every call so WAL stays clean!)
+// omni-mem v2.1: Zero-dependency JSON-RPC 2.0 MCP Server (closes SQLite handle after every call so WAL stays clean!)
 import {
   auditMemories,
   closeDb,
+  completeTodo,
+  findMentionedProjects,
   forgetMemory,
   getBootContext,
   getStats,
@@ -20,7 +22,7 @@ import { syncAgentsMdBlock } from "./renderer.mjs";
 
 const SERVER_INFO = {
   name: "omni-mem",
-  version: "2.0.0",
+  version: "2.1.0",
 };
 
 const TOOLS = [
@@ -97,6 +99,7 @@ const TOOLS = [
         id: { type: "integer" },
         query: { type: "string" },
         projectPath: { type: "string" },
+        complete: { type: "boolean", description: "When true with id, marks a todo/open-loop as completed (superseded)." },
       },
     },
   },
@@ -120,8 +123,13 @@ const TOOLS = [
   {
     name: "mem_gc",
     description:
-      "Run immediate garbage collection: scrub noise, enforce O(1) hard caps, expire stale sessions/todos, physically purge >60d rows, optimize FTS5, truncate WAL, and incremental vacuum.",
-    inputSchema: { type: "object", properties: {} },
+      "Run immediate garbage collection: scrub noise, enforce O(1) hard caps, expire stale sessions/todos, purge ghost sessions, refresh HTML dashboard, optimize FTS5, truncate WAL, and incremental vacuum.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        deep: { type: "boolean", description: "Immediately purge empty ghost sessions (>60s) and stale temp file relations." },
+      },
+    },
   },
   {
     name: "mem_report",
@@ -161,9 +169,12 @@ function handleToolCall(name, args = {}) {
   try {
     if (name === "mem_search") {
       const proj = args.projectPath ? resolveProject(args.projectPath) : null;
+      const extraProjectKeys =
+        proj && args.query ? findMentionedProjects(db, args.query, proj.projectKey) : [];
       const results = searchMemories(db, {
         query: args.query || "",
         projectKey: proj ? proj.projectKey : "",
+        extraProjectKeys,
         branch: proj ? proj.branch : "",
         kinds: args.kinds || null,
         limit: Math.min(30, Math.max(1, Number(args.limit) || 10)),
@@ -229,6 +240,9 @@ function handleToolCall(name, args = {}) {
     }
 
     if (name === "mem_forget") {
+      if (args.complete && args.id !== null && args.id !== undefined) {
+        return completeTodo(db, args.id);
+      }
       const proj = args.projectPath ? resolveProject(args.projectPath) : null;
       return forgetMemory(db, {
         id: args.id ?? null,
@@ -247,7 +261,13 @@ function handleToolCall(name, args = {}) {
     }
 
     if (name === "mem_gc") {
-      return runGarbageCollection(db);
+      const res = runGarbageCollection(db, { deep: Boolean(args.deep) });
+      try {
+        res.dashboardRefreshed = generateDashboard(db).path;
+      } catch {
+        // ignore
+      }
+      return res;
     }
 
     if (name === "mem_report") {

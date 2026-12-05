@@ -1,15 +1,17 @@
-// omni-mem v2.0: High-signal structural memory extractor
-// Bold-safe parsing + inline user rules + decisions/bugfixes + Open Loops (todo) with auto-resolution + rolling handoff
+// omni-mem v2.1: High-signal structural memory extractor
+// Bold-safe parsing + inline user rules + clean error->fix + precision Open Loops (todo) + smart rolling handoff
+import { resolveMatchingTodos, saveMemory, upsertProject } from "./db.mjs";
+import { extractDiagnosticError } from "./parsers.mjs";
 import { GLOBAL_PROJECT_KEY } from "./paths.mjs";
 import { cleanText } from "./redact.mjs";
-import { resolveMatchingTodos, saveMemory, upsertProject } from "./db.mjs";
 
 // User directive / correction / preference patterns (PT-BR + EN)
 const USER_RULE_PATTERNS = [
   /\b(?:sempre|nunca|jamais)\s+(?:use|usar|fa[çc]a|fazer|responda|responder|rode|rodar|execute|executar|mantenha|manter|salve|salvar|escreva|escrever|evite|evitar|coloque|colocar|trabalhe|prefira)\b/i,
   /\b(?:lembr[ea](?:-se)?(?:\s+sempre)?|anot[ae](?:\s+a[ií])?|guard[ae](?:\s+isso)?|registr[ae])\s+(?:que|isso|:)/i,
   /\b(?:a partir de agora|daqui pra frente|regra(?:\s+fixa|\s+nova)?\s*:|prefer[eê]ncia\s*:)/i,
-  /\b(?:n[aã]o\s+(?:quero|gosto|use|fa[çc]a|crie|mexa|edite|rode|reinicie|restart|apague|delete))\b/i,
+  /\b(?:n[aã]o\s+(?:quero|gosto|use|fa[çc]a|crie|mexa|edite|rode|reinicie|restart|apague|delete|altere|modifique|toque))\b/i,
+  /\b(?:use|usar|troque|trocar|mude|mudar)\s+\S+\s+(?:em vez de|ao inv[eé]s de|instead of)\b/i,
   /\b(?:prefiro|eu prefiro)\s+(?:que|usar|rodar|trabalhar|fazer)/i,
   /\b(?:always|never|from now on|remember that|note that|don'?t ever|stop doing|my preference is|rule:)\b/i,
 ];
@@ -44,7 +46,13 @@ const EPHEMERAL_OR_NOISE_RX =
   /(aguardando o fim|estou re-renderizando .* agora|validando os `?24`? frames.*para te entregar|em andamento|rodando agora|still running|currently running|waiting for .* to finish|enviad[oa] ao (?:caller|agente (?:pai|principal))|sent to parent agent|agente pai|via `send_message`|se voc[eê] quiser|podemos escrever um script|quer que eu monte|qual [eé] o golpe|v[aã]o para `archived`|ex:\s*`|^\s*`[a-z_]+`,\s*`[a-z_]+`)/i;
 
 const TRIVIAL_ERROR_RX =
-  /(Atomic edit aborted|cannot kill task|Command output:\s*False\b|No output from the command|File "<string>", line \d+|\[eval\]:\d+|No linha:\d+ caractere:\d+|Invalid or unexpected token|MissingTypename|ParserError)/i;
+  /(Atomic edit aborted|cannot kill task|Command output:\s*False\b|No output from the command|File "<string>", line \d+|\[eval\]:\d+|No linha:\d+ caractere:\d+|Invalid or unexpected token|MissingTypename|ParserError|^Command exited with code \d+)/i;
+
+const META_TODO_NOISE_RX =
+  /(\*"[^"]+"\*\*?|captura bloqueios|auto-resol|detecta\s+|ex:\s*`|vitrine da bio|ambos produzidos|b-roll in[eé]dito|está usando o omni-mem pela metade)/i;
+
+const NON_CODE_FIX_TARGET_RX =
+  /(?:^|\/)(?:handoff\.md|readme\.md|agents\.md|claude\.md|gemini\.md|tmp\/|temp\/|scratch\/)|\.(?:md|txt|log|bak)$/i;
 
 function splitSentencesOrBullets(text) {
   if (!text) return [];
@@ -123,14 +131,51 @@ export function extractInlineUserMemories(
   return saved;
 }
 
+function cleanUserGoal(raw) {
+  if (!raw || typeof raw !== "string") return "";
+  let s = cleanText(raw, 220).replace(/\n+/g, " ");
+  // Strip plugin mention links like [@Cook](plugin://...) and conversational greetings
+  s = s
+    .replace(/\[@[^\]]+\]\([^)]+\)\s*/g, "")
+    .replace(/^(?:(?:eai|eae|fala|oi|ol[aá]|bom dia|boa tarde|boa noite)\s+)?(?:@?cook[,:\s!?-]*)+/i, "")
+    .trim();
+  // If prompt has prose + trailing Drive/file URL, trim standalone URL noise
+  const withoutUrls = s.replace(/https?:\/\/\S+/gi, "").replace(/\s+/g, " ").trim();
+  if (withoutUrls.length >= 16) s = withoutUrls;
+  return s.slice(0, 160).trim();
+}
+
+export function isWeakGoal(goal) {
+  if (!goal || typeof goal !== "string") return true;
+  const g = cleanUserGoal(goal);
+  if (g.length < 18) return true;
+  if (/^https?:\/\/\S+$/i.test(g)) return true;
+  if (NOISE_OPENER.test(g) && g.length < 42) return true;
+  if (
+    /^(?:analise onde paramos|onde paramos|o que precisa|como est[aá]|vamos testar|nova ativa[çc][aã]o|pode implementar|pode subir|pode incluir|pode continuar|ativado no codex)\b/i.test(
+      g
+    )
+  ) {
+    return true;
+  }
+  if (g.endsWith("?") && g.length < 32) return true;
+  return false;
+}
+
 function summarizeGoal(userMessages) {
   for (const msg of userMessages) {
-    const clean = cleanText(msg, 180).replace(/\n+/g, " ");
+    const clean = cleanUserGoal(msg);
+    if (clean && !isWeakGoal(clean)) {
+      return clean;
+    }
+  }
+  for (const msg of userMessages) {
+    const clean = cleanUserGoal(msg);
     if (clean.length >= 12 && !NOISE_OPENER.test(clean)) {
       return clean;
     }
   }
-  return userMessages.length ? cleanText(userMessages[0], 140).replace(/\n+/g, " ") : "";
+  return "";
 }
 
 function summarizeOutcome(assistantMessages) {
@@ -201,8 +246,13 @@ export function harvestEventsIntoDb(
           line
         );
 
-      // 2a. Open loop / blocker detection
-      if (TODO_SIGNALS.some((rx) => rx.test(line)) && hasConcreteAnchor && line.length >= 30) {
+      // 2a. Open loop / blocker detection (skip meta documentation examples)
+      if (
+        TODO_SIGNALS.some((rx) => rx.test(line)) &&
+        !META_TODO_NOISE_RX.test(line) &&
+        hasConcreteAnchor &&
+        line.length >= 30
+      ) {
         todoCandidates.push(line);
         continue;
       }
@@ -272,6 +322,7 @@ export function harvestEventsIntoDb(
       entities: [...events.filesModified, ...extractInlineTags(cl)],
       resolvedById: null,
       timestamp: ts,
+      explicitClosure: true,
     });
     todosClosed += closed.length;
   }
@@ -309,21 +360,23 @@ export function harvestEventsIntoDb(
     new Set([...(priorState?.commands || []), ...events.commands])
   ).slice(-12);
 
-  const meaningfulError = events.errors.find(
-    (e) => e.length >= 32 && !TRIVIAL_ERROR_RX.test(e)
-  );
-  if (meaningfulError && events.filesModified.length > 0) {
-    const errSummary = meaningfulError.replace(/\s+/g, " ").slice(0, 150);
-    const filesStr = events.filesModified.slice(0, 5).join(", ");
+  const rawMeaningfulError = events.errors
+    .map((e) => extractDiagnosticError(e) || e)
+    .find((e) => e.length >= 24 && !TRIVIAL_ERROR_RX.test(e));
+  const codeFilesModified = events.filesModified.filter((f) => !NON_CODE_FIX_TARGET_RX.test(f));
+
+  if (rawMeaningfulError && codeFilesModified.length > 0) {
+    const errSummary = rawMeaningfulError.replace(/\s+/g, " ").slice(0, 150);
+    const filesStr = codeFilesModified.slice(0, 5).join(", ");
     const outcome = summarizeOutcome(events.assistantMessages);
     const content = `Erro observado: ${errSummary} | Arquivos alterados: ${filesStr}${outcome ? ` | Desfecho: ${outcome}` : ""}`;
     const res = saveMemory(db, {
       projectKey,
       kind: "bugfix",
-      title: `Fix (${events.filesModified[0]}): ${errSummary.slice(0, 68)}`,
+      title: `Fix (${codeFilesModified[0]}): ${errSummary.slice(0, 70)}`,
       content,
-      tags: [...events.filesModified.slice(0, 5), "error-fix"],
-      entities: events.filesModified.slice(0, 6),
+      tags: [...codeFilesModified.slice(0, 5), "error-fix"],
+      entities: codeFilesModified.slice(0, 6),
       agent,
       sessionId,
       branch,
@@ -337,7 +390,12 @@ export function harvestEventsIntoDb(
   }
 
   // 4. Rolling Cross-Agent Session Handoff Digest (1 row per session_id)
-  const goal = priorState?.goal || summarizeGoal(events.userMessages);
+  const freshGoal = summarizeGoal(events.userMessages);
+  const priorGoal = priorState?.goal ? cleanUserGoal(priorState.goal) : "";
+  const goal =
+    priorGoal && !isWeakGoal(priorGoal)
+      ? priorGoal
+      : freshGoal || priorGoal || "";
   const latestOutcome = summarizeOutcome(events.assistantMessages) || priorState?.summary || "";
   const meaningful =
     Boolean(goal) || allFiles.length > 0 || events.assistantMessages.length > 0;
@@ -354,7 +412,13 @@ export function harvestEventsIntoDb(
     }
     const digest = parts.join(" | ");
     if (digest.length >= 20) {
-      const titleGoal = (goal || allFiles[0] || "Sessão técnica").slice(0, 78);
+      const titleGoal = (
+        (!isWeakGoal(goal) ? goal : "") ||
+        (latestOutcome && latestOutcome.length >= 20 ? latestOutcome : "") ||
+        allFiles[0] ||
+        goal ||
+        "Sessão técnica"
+      ).slice(0, 78);
       saveMemory(db, {
         projectKey,
         kind: "session",

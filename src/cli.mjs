@@ -6,6 +6,7 @@ import path from "node:path";
 import {
   auditMemories,
   closeDb,
+  completeTodo,
   forgetMemory,
   getBootContext,
   getMemoryDriftMap,
@@ -340,7 +341,10 @@ function main() {
     if (cmd === "preview") {
       const target = rest[0] || process.cwd();
       const proj = resolveProject(target);
-      const boot = getBootContext(db, proj.projectKey, loadConfig(), { branch: proj.branch });
+      const boot = getBootContext(db, proj.projectKey, loadConfig(), {
+        branch: proj.branch,
+        projectRoot: proj.rootPath,
+      });
       const ids = [
         ...(boot.openTodos || []),
         ...(boot.projectCore || []),
@@ -349,6 +353,13 @@ function main() {
       const driftMap = getMemoryDriftMap(db, ids, proj.rootPath);
       const rendered = renderSessionStartContext({ project: proj, boot, driftMap });
       console.log(rendered.text || "(empty boot context)");
+      return;
+    }
+
+    if (cmd === "done") {
+      const ids = rest.filter((x) => /^\d+$/.test(x)).map(Number);
+      const out = ids.map((id) => completeTodo(db, id));
+      console.log(JSON.stringify(out, null, 2));
       return;
     }
 
@@ -426,7 +437,15 @@ function main() {
     }
 
     if (cmd === "gc" || cmd === "prune") {
-      console.log(JSON.stringify(runGarbageCollection(db), null, 2));
+      const deep = rest.includes("--deep");
+      const gcStats = runGarbageCollection(db, { deep });
+      try {
+        const dash = generateDashboard(db);
+        gcStats.dashboardRefreshed = dash.path;
+      } catch {
+        // ignore dashboard error during gc
+      }
+      console.log(JSON.stringify(gcStats, null, 2));
       return;
     }
 
@@ -451,7 +470,7 @@ function main() {
     }
 
     console.log(
-      "Usage: omnimem <status|doctor|audit [dir]|gc|report [--open]|distill [dir] [--force]|search <q>|preview [dir]|save <kind> <title> <content>|forget <id|q>|restore <id...>|timeline [dir]|ingest-history [max]|sync-agents-md [dir]>"
+      "Usage: omnimem <status|doctor|audit [dir]|gc [--deep]|report [--open]|distill [dir] [--force]|search <q>|preview [dir]|save <kind> <title> <content>|done <id...>|forget <id|q>|restore <id...>|timeline [dir]|ingest-history [max]|sync-agents-md [dir]>"
     );
   } finally {
     closeDb();
