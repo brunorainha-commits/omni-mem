@@ -109,13 +109,17 @@ export function openDb(dbPath = DB_PATH) {
   ensureDataDirs();
   const isNew = !fs.existsSync(dbPath);
   const db = new DatabaseSync(dbPath);
+  // Always set busy_timeout FIRST before any write-locking PRAGMA (prevents SQLITE_BUSY on parallel hooks)
+  db.exec(`PRAGMA busy_timeout = 5000;`);
   if (isNew) {
     db.exec(`PRAGMA auto_vacuum = INCREMENTAL;`);
   }
+  const curJournal = String(db.prepare(`PRAGMA journal_mode;`).get()?.journal_mode || "").toLowerCase();
+  if (curJournal !== "wal") {
+    db.exec(`PRAGMA journal_mode = WAL;`);
+  }
   db.exec(`
-    PRAGMA journal_mode = WAL;
     PRAGMA wal_autocheckpoint = 100;
-    PRAGMA busy_timeout = 5000;
     PRAGMA synchronous = NORMAL;
     PRAGMA foreign_keys = ON;
     PRAGMA temp_store = MEMORY;
@@ -1323,7 +1327,7 @@ export function getTimeline(db, { projectKey = "", limit = 20 } = {}) {
 
 // Precision noise filter (does NOT match legitimate bold diagnoses!)
 const NOISE_CONTENT_RX =
-  /(enviad[oa] ao (?:caller|agente (?:pai|principal))|sent to parent agent|via `send_message`|File "<string>", line \d+|\[eval\]:\d+|No linha:\d+ caractere:\d+|No output from the command|Atomic edit aborted|cannot kill task|Command output:\s*False\b|aguardando o fim do|estou re-renderizando .* agora|validando os `?24`? frames .* para te entregar|The following is the Codex agent history added since your last approval|\.gemini\/antigravity\/brain\/|Fix \([^)]*\):\s*Command exited with code \d+|Captura bloqueios\/pend[eê]ncias)/i;
+  /(enviad[oa] ao (?:caller|agente (?:pai|principal))|sent to parent agent|via `send_message`|File "<string>", line \d+|\[eval\]:\d+|No linha:\d+ caractere:\d+|No output from the command|Atomic edit aborted|cannot kill task|Command output:\s*False\b|aguardando (?:o fim|a conclus[aã]o|diagn[oó]stico)|^aguardando\s+|estou re-renderizando .* agora|validando os `?24`? frames .* para te entregar|The following is the Codex agent history added since your last approval|\.gemini\/antigravity\/brain\/|Fix \([^)]*\):\s*Command exited with code \d+|Captura bloqueios\/pend[eê]ncias)/i;
 
 export function runGarbageCollection(db, opts = {}) {
   const cfg = loadConfig();

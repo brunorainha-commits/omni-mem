@@ -295,7 +295,7 @@ async function main() {
 
       if (
         sessionId &&
-        (transcriptPath || prev || agent === "antigravity" || newlyInjected.length > 0)
+        (transcriptPath || prev || agent === "antigravity")
       ) {
         upsertSessionState(db, {
           sessionId,

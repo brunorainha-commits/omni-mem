@@ -1,6 +1,6 @@
 {
   "name": "omni-mem",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "description": "Autonomous cross-agent persistent memory for Antigravity, Claude Code, and OpenAI Codex — zero daemon, zero OAuth, zero SaaS. Powered by Node.js built-in SQLite FTS5.",
   "type": "module",
   "license": "MIT",

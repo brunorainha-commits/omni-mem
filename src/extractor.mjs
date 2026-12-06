@@ -43,7 +43,7 @@ const NOISE_OPENER =
 
 // Ephemeral in-flight progress / subagent / hypothetical doc examples (does NOT block bold conclusions!)
 const EPHEMERAL_OR_NOISE_RX =
-  /(aguardando o fim|estou re-renderizando .* agora|validando os `?24`? frames.*para te entregar|em andamento|rodando agora|still running|currently running|waiting for .* to finish|enviad[oa] ao (?:caller|agente (?:pai|principal))|sent to parent agent|agente pai|via `send_message`|se voc[eê] quiser|podemos escrever um script|quer que eu monte|qual [eé] o golpe|v[aã]o para `archived`|ex:\s*`|^\s*`[a-z_]+`,\s*`[a-z_]+`)/i;
+  /(^aguardando\b|aguardando (?:o fim|a conclus[aã]o|diagn[oó]stico)|estou re-renderizando .* agora|validando os `?24`? frames.*para te entregar|em andamento|rodando agora|still running|currently running|waiting for .* to finish|enviad[oa] ao (?:caller|agente (?:pai|principal))|sent to parent agent|agente pai|via `send_message`|se voc[eê] quiser|podemos escrever um script|quer que eu monte|qual [eé] o golpe|v[aã]o para `archived`|ex:\s*`|^\s*`[a-z_]+`,\s*`[a-z_]+`|^\s*`?\d[\d.,]*\s*(?:gb|mb|kb|tb)`?\s*[—\-:])/i;
 
 const TRIVIAL_ERROR_RX =
   /(Atomic edit aborted|cannot kill task|Command output:\s*False\b|No output from the command|File "<string>", line \d+|\[eval\]:\d+|No linha:\d+ caractere:\d+|Invalid or unexpected token|MissingTypename|ParserError|^Command exited with code \d+)/i;
@@ -52,7 +52,7 @@ const META_TODO_NOISE_RX =
   /(\*"[^"]+"\*\*?|captura bloqueios|auto-resol|detecta\s+|ex:\s*`|vitrine da bio|ambos produzidos|b-roll in[eé]dito|está usando o omni-mem pela metade)/i;
 
 const NON_CODE_FIX_TARGET_RX =
-  /(?:^|\/)(?:handoff\.md|readme\.md|agents\.md|claude\.md|gemini\.md|tmp\/|temp\/|scratch\/)|\.(?:md|txt|log|bak)$/i;
+  /(?:^|\/)(?:handoff\.md|readme\.md|agents\.md|claude\.md|gemini\.md|tmp\/|temp\/|scratch\/|output\/|dist\/|build\/)|\.(?:md|txt|log|bak|meta\.json)$/i;
 
 function splitSentencesOrBullets(text) {
   if (!text) return [];

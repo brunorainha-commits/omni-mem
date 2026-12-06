@@ -30,6 +30,7 @@ import {
   DB_PATH,
   GLOBAL_PROJECT_KEY,
   HOME_DIR,
+  LOG_DIR,
   loadConfig,
   resolveProject,
 } from "./paths.mjs";
@@ -313,7 +314,21 @@ function runDoctor(db) {
     ftsOk = false;
   }
 
-  return { ftsOk, stats: getStats(db), checks };
+  // Check hook.log for any runtime hook errors
+  const hookLogPath = path.join(LOG_DIR, "hook.log");
+  let hookLogErrors = 0;
+  let lastHookError = "";
+  if (fs.existsSync(hookLogPath)) {
+    try {
+      const lines = fs.readFileSync(hookLogPath, "utf8").split(/\r?\n/).filter((l) => l.startsWith("[20"));
+      hookLogErrors = lines.length;
+      lastHookError = lines.length ? lines[lines.length - 1] : "";
+    } catch {
+      // ignore
+    }
+  }
+
+  return { ftsOk, hookLogErrors, lastHookError, stats: getStats(db), checks };
 }
 
 function main() {
