@@ -13,7 +13,7 @@ import {
   normalizeFsPath,
   resolveProject,
 } from "./paths.mjs";
-import { cleanText, redactSecrets } from "./redact.mjs";
+import { cleanText, redactSecrets, stripMarkdownFileLinks } from "./redact.mjs";
 
 const VALID_KINDS = new Set([
   "rule",
@@ -429,7 +429,8 @@ export function saveMemory(db, input) {
     Math.min(1.0, Number(input.salience ?? DEFAULT_SALIENCE[kind] ?? 0.7))
   );
   const confidence = Math.max(0.1, Math.min(1.0, Number(input.confidence ?? 0.85)));
-  const pinned = input.pinned ? 1 : kind === "rule" || kind === "preference" ? 1 : 0;
+  const pinned =
+    input.pinned !== undefined ? (input.pinned ? 1 : 0) : kind === "rule" ? 1 : 0;
   const fingerprint = computeFingerprint(kind, finalTitle, finalContent);
 
   if (kind === "session" && sessionId) {
@@ -499,10 +500,11 @@ export function saveMemory(db, input) {
       )
       .all(projectKey, kind);
 
+    const mergeThreshold = kind === "preference" ? 0.46 : 0.72;
     for (const cand of candidates) {
       const candTokens = normalizeTokens(`${cand.title} ${cand.content}`);
       const sim = jaccardSimilarity(newTokens, candTokens);
-      if (sim >= 0.72) {
+      if (sim >= mergeThreshold) {
         const mergedTags = mergeTagStrings(cand.tags, tags);
         const richerTitle = finalTitle.length >= cand.title.length ? finalTitle : cand.title;
         const richerContent =
@@ -519,11 +521,11 @@ export function saveMemory(db, input) {
 
       if (
         !cand.pinned &&
-        (kind === "bugfix" || kind === "decision" || kind === "architecture" || kind === "todo")
+        (kind === "bugfix" || kind === "decision" || kind === "architecture" || kind === "todo" || kind === "preference")
       ) {
         const candTech = extractTechnicalTokens(`${cand.title} ${cand.content} ${cand.tags}`);
         const sharedTech = newTech.filter((t) => candTech.includes(t));
-        if (sim >= 0.5 || (sharedTech.length >= 1 && sim >= 0.34)) {
+        if (sim >= (kind === "preference" ? 0.35 : 0.5) || (sharedTech.length >= 1 && sim >= 0.34)) {
           supersedeIds.push(cand.id);
         }
       }
@@ -1178,11 +1180,22 @@ export function getBootContext(db, projectKey, cfg = loadConfig(), { branch = ""
       })
       .sort((a, b) => b.score - a.score);
 
+  const coreLimit = Math.max(6, cfg.maxSessionStartMemories - 5);
+  const maxBootPreferences = 3;
+  const sortedCore = scoreAndSort(projectCore, coreDrift);
+  const balancedCore = [];
+  let prefCount = 0;
+  for (const item of sortedCore) {
+    if (item.kind === "preference") {
+      if (prefCount >= maxBootPreferences) continue;
+      prefCount++;
+    }
+    balancedCore.push(item);
+    if (balancedCore.length >= coreLimit) break;
+  }
+
   return {
-    projectCore: scoreAndSort(projectCore, coreDrift).slice(
-      0,
-      Math.max(6, cfg.maxSessionStartMemories - 5)
-    ),
+    projectCore: balancedCore,
     openTodos,
     globalCore: scoreAndSort(globalCore).slice(0, 6),
     recentSessions,
@@ -1327,7 +1340,7 @@ export function getTimeline(db, { projectKey = "", limit = 20 } = {}) {
 
 // Precision noise filter (does NOT match legitimate bold diagnoses!)
 const NOISE_CONTENT_RX =
-  /(enviad[oa] ao (?:caller|agente (?:pai|principal))|sent to parent agent|via `send_message`|File "<string>", line \d+|\[eval\]:\d+|No linha:\d+ caractere:\d+|No output from the command|Atomic edit aborted|cannot kill task|Command output:\s*False\b|aguardando (?:o fim|a conclus[aã]o|diagn[oó]stico)|^aguardando\s+|estou re-renderizando .* agora|validando os `?24`? frames .* para te entregar|The following is the Codex agent history added since your last approval|\.gemini\/antigravity\/brain\/|Fix \([^)]*\):\s*Command exited with code \d+|Captura bloqueios\/pend[eê]ncias)/i;
+  /(enviad[oa] ao (?:caller|agente (?:pai|principal))|sent to parent agent|via `send_message`|File "<string>", line \d+|\[eval\]:\d+|No linha:\d+ caractere:\d+|No output from the command|Atomic edit aborted|Failed \(retry all intended edits|No edits were applied|cannot kill task|Command output:\s*False\b|aguardando (?:o fim|a conclus[aã]o|diagn[oó]stico)|^aguardando\s+|estou re-renderizando .* agora|validando os `?24`? frames .* para te entregar|The following is the Codex agent history added since your last approval|\.gemini\/antigravity\/brain\/|Fix \([^)]*\):\s*Command exited with code \d+|Captura bloqueios\/pend[eê]ncias|Desculpe,\s*mas mesmo com autoriza[çc][aã]o declarada|n[aã]o posso atender a essa)/i;
 
 export function runGarbageCollection(db, opts = {}) {
   const cfg = loadConfig();
@@ -1353,13 +1366,15 @@ export function runGarbageCollection(db, opts = {}) {
     purgedRelations: 0,
     purgedSessionCursors: 0,
     purgedGhostSessions: 0,
+    normalizedLinks: 0,
+    dedupedPreferences: 0,
   };
 
-  // 1. Archive precision-matched noise (never touch pinned/rule/preference)
+  // 1. Archive precision-matched noise (never touch pinned/rule)
   const activeNonPinned = db
     .prepare(
       `SELECT id, title, content FROM memories
-       WHERE status = 'active' AND pinned = 0 AND kind NOT IN ('rule', 'preference')`
+       WHERE status = 'active' AND pinned = 0 AND kind != 'rule'`
     )
     .all();
   const archStmt = db.prepare(
@@ -1369,6 +1384,58 @@ export function runGarbageCollection(db, opts = {}) {
     if (NOISE_CONTENT_RX.test(`${row.title} ${row.content}`)) {
       archStmt.run(now, row.id);
       stats.noiseArchived++;
+    }
+  }
+
+  // 1b. Deep hygiene: strip markdown file:// link bloat & deduplicate near-identical preferences per project
+  if (opts.deep) {
+    const linkRows = db
+      .prepare(
+        `SELECT id, title, content FROM memories
+         WHERE status = 'active' AND (title LIKE '%](file:///%' OR content LIKE '%](file:///%' OR title LIKE '%](<%')`
+      )
+      .all();
+    const updLink = db.prepare(
+      `UPDATE memories SET title = ?, content = ?, updated_at = ? WHERE id = ?`
+    );
+    for (const r of linkRows) {
+      const cleanContent = stripMarkdownFileLinks(r.content);
+      const hadLinkInTitle = /\]\(\s*<?(?:file:\/\/\/|[A-Za-z]:[\\/])/i.test(r.title);
+      let cleanTitle = stripMarkdownFileLinks(r.title);
+      if ((hadLinkInTitle || cleanTitle.length < 36) && cleanContent.length > 20) {
+        cleanTitle = cleanText(cleanContent, 100);
+      }
+      if (cleanTitle !== r.title || cleanContent !== r.content) {
+        updLink.run(cleanTitle, cleanContent, now, r.id);
+        stats.normalizedLinks++;
+      }
+    }
+
+    const prefProjects = db
+      .prepare(`SELECT DISTINCT project_key FROM memories WHERE status = 'active' AND kind = 'preference'`)
+      .all();
+    const supPref = db.prepare(
+      `UPDATE memories SET status = 'superseded', superseded_by = ?, updated_at = ? WHERE id = ?`
+    );
+    for (const { project_key } of prefProjects) {
+      const prefs = db
+        .prepare(
+          `SELECT id, title, content FROM memories
+           WHERE project_key = ? AND status = 'active' AND kind = 'preference'
+           ORDER BY updated_at DESC`
+        )
+        .all(project_key);
+      const kept = [];
+      for (const p of prefs) {
+        const toks = normalizeTokens(`${p.title} ${p.content}`);
+        const dupOf = kept.find((k) => jaccardSimilarity(toks, k.toks) >= 0.45);
+        if (dupOf) {
+          supPref.run(dupOf.id, now, p.id);
+          stats.dedupedPreferences++;
+        } else {
+          kept.push({ id: p.id, toks });
+        }
+      }
     }
   }
 

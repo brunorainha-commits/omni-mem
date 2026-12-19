@@ -107,8 +107,12 @@ function isTempOrScratchPath(p) {
 const REAL_ERROR_LINE_RX =
   /\b(SyntaxError|TypeError|ReferenceError|ValueError|ImportError|ModuleNotFoundError|AssertionError|AttributeError|KeyError|FileNotFoundError|PermissionError|TimeoutError|OperationalError|RuntimeError|ConnectionError|HTTPError|SQLITE_\w+|ERR_[A-Z0-9_]+|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EPERM|ENOENT|EACCES|HTTP\s+[45]\d\d|status(?:_code)?[\s:=]+[45]\d\d|fatal:|error:|exception:|FAILED\s|Cannot find module|Cannot read propert|is not defined|is not a function|is not recognized|n[aã]o [eé] reconhecido|no such column|no such table|UNIQUE constraint failed|FOREIGN KEY constraint failed)\b/i;
 
+const TOOL_EDIT_NOISE_RX =
+  /(Failed \(retry all intended edits|No edits were applied|Atomic edit aborted|target text not found|hunk failed)/i;
+
 export function extractDiagnosticError(rawText) {
   if (!rawText || typeof rawText !== "string") return "";
+  if (TOOL_EDIT_NOISE_RX.test(rawText)) return "";
   const stripped = rawText
     .replace(/\r\n/g, "\n")
     .replace(/^Command exited with code \d+\.?\s*/i, "")
@@ -119,7 +123,7 @@ export function extractDiagnosticError(rawText) {
   const lines = stripped
     .split("\n")
     .map((l) => l.trim())
-    .filter((l) => l.length >= 10 && !/^={3,}|^-{3,}|^\s*at\s+/.test(l));
+    .filter((l) => l.length >= 10 && !/^={3,}|^-{3,}|^\s*at\s+/.test(l) && !TOOL_EDIT_NOISE_RX.test(l));
 
   // Prefer the last concrete exception line (e.g. final line of Python/Node stack trace)
   let best = "";

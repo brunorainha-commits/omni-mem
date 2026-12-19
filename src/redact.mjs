@@ -62,9 +62,18 @@ export function stripInjectedWrappers(text) {
   return out.replace(/\r\n/g, "\n").trim();
 }
 
+export function stripMarkdownFileLinks(text) {
+  if (!text || typeof text !== "string") return "";
+  return text
+    .replace(/\[([^\]]{1,120})\]\(\s*<?file:\/\/\/[^)\s>]+>?\s*\)/gi, "$1")
+    .replace(/\[([^\]]{1,120})\]\(\s*<?file:\/\/\/[^\s>]*$/gi, "$1")
+    .replace(/\[([^\]]{1,120})\]\(\s*<[A-Za-z]:[\\/][^>]+>\s*\)/g, "$1")
+    .replace(/\[([^\]]{1,120})\]\(\s*<[A-Za-z]:[\\/][^>]*$/g, "$1");
+}
+
 export function cleanText(text, maxLen = 600) {
   if (!text || typeof text !== "string") return "";
-  let out = redactSecrets(stripInjectedWrappers(text));
+  let out = redactSecrets(stripMarkdownFileLinks(stripInjectedWrappers(text)));
   out = out.replace(/[ \t]+/g, " ").replace(/\n{3,}/g, "\n\n").trim();
   if (out.length > maxLen) {
     out = out.slice(0, Math.max(0, maxLen - 1)).trimEnd() + "…";

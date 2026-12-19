@@ -19,6 +19,16 @@ const USER_RULE_PATTERNS = [
 const GLOBAL_PREF_HINTS =
   /\b(portugu[eê]s|idioma|tom|estilo|respostas?|sempre respond|nunca use|meu nome|minha m[aá]quina|windows|powershell|node|python|claude|codex|antigravity|todos os projetos|global)\b/i;
 
+// Only explicit durable rules/preferences are pinned immortal; turn-scoped directives remain unpinned
+const DURABLE_PIN_RX =
+  /\b(?:sempre|nunca|jamais|a partir de agora|daqui pra frente|regra(?:\s+fixa|\s+nova)?\s*:|prefer[eê]ncia\s*:|lembr[ea](?:-se)?|anot[ae]|guard[ae]|registr[ae]|always|never|from now on|remember that|my preference is|rule:)\b/i;
+
+const TEMPORARY_TURN_DIRECTIVE_RX =
+  /\b(?:at[eé]\s+concluirmos|depois\s+testamos|por\s+enquanto|nesta\s+etapa|neste\s+turno|desta\s+vez|agora\s+n[aã]o\s+quero|pode\s+executar|autorizo\s+o(?:s)?|hoje\s+est[aá]|neste\s+momento|s[oó]\s+agora)\b/i;
+
+const REFUSAL_RX =
+  /^(?:desculpe,\s*mas|n[aã]o posso (?:atender|ajudar|fornecer)|i(?:'m| am) sorry,?\s*(?:but )?i can(?:not|'t)|sorry,?\s*i can(?:not|'t)|mesmo com autoriza[çc][aã]o declarada)/i;
+
 const DECISION_SIGNALS = [
   /\b(causa raiz|root cause|diagn[oó]stico|descoberta|confirmad[oa]|verificad[oa]|solu[cç][aã]o|arquitetura|decis[aã]o|aprovado|migrad[oa]|configurad[oa]|substitu[ií]d[oa]|corrigid[oa]|resolvid[oa]|implementad[oa]|desabilitad[oa]|ativad[oa]|aplicad[oa])\b/i,
   /\b(fixed|resolved|root cause|migrated to|switched to|configured|implemented|workaround|gotcha|caveat|important:|breaking change|schema requires|must use)\b/i,
@@ -46,10 +56,10 @@ const EPHEMERAL_OR_NOISE_RX =
   /(^aguardando\b|aguardando (?:o fim|a conclus[aã]o|diagn[oó]stico)|estou re-renderizando .* agora|validando os `?24`? frames.*para te entregar|em andamento|rodando agora|still running|currently running|waiting for .* to finish|enviad[oa] ao (?:caller|agente (?:pai|principal))|sent to parent agent|agente pai|via `send_message`|se voc[eê] quiser|podemos escrever um script|quer que eu monte|qual [eé] o golpe|v[aã]o para `archived`|ex:\s*`|^\s*`[a-z_]+`,\s*`[a-z_]+`|^\s*`?\d[\d.,]*\s*(?:gb|mb|kb|tb)`?\s*[—\-:])/i;
 
 const TRIVIAL_ERROR_RX =
-  /(Atomic edit aborted|cannot kill task|Command output:\s*False\b|No output from the command|File "<string>", line \d+|\[eval\]:\d+|No linha:\d+ caractere:\d+|Invalid or unexpected token|MissingTypename|ParserError|^Command exited with code \d+)/i;
+  /(Atomic edit aborted|Failed \(retry all intended edits|No edits were applied|target text not found|hunk failed|cannot kill task|Command output:\s*False\b|No output from the command|File "<string>", line \d+|\[eval\]:\d+|No linha:\d+ caractere:\d+|Invalid or unexpected token|MissingTypename|ParserError|^Command exited with code \d+)/i;
 
 const META_TODO_NOISE_RX =
-  /(\*"[^"]+"\*\*?|captura bloqueios|auto-resol|detecta\s+|ex:\s*`|vitrine da bio|ambos produzidos|b-roll in[eé]dito|está usando o omni-mem pela metade)/i;
+  /(\*"[^"]+"\*\*?|captura bloqueios|auto-resol|detecta\s+|ex:\s*`|vitrine da bio|ambos produzidos|b-roll in[eé]dito|está usando o omni-mem pela metade|(?:chegou\s+a|status\s+(?:de|ficou|est[aá]\s+em)|mudou\s+para|exibe|mostra)\s+["'“”]?aguardando\s+aprova[çc][aã]o|cadastro\s+de\s+teste.*aguardando\s+aprova)/i;
 
 const NON_CODE_FIX_TARGET_RX =
   /(?:^|\/)(?:handoff\.md|readme\.md|agents\.md|claude\.md|gemini\.md|tmp\/|temp\/|scratch\/|output\/|dist\/|build\/)|\.(?:md|txt|log|bak|meta\.json)$/i;
@@ -71,6 +81,7 @@ function splitSentencesOrBullets(text) {
   const items = [];
   for (const line of rawLines) {
     if (line.startsWith("|") || /^[:\-| ]+$/.test(line)) continue;
+    if (REFUSAL_RX.test(line)) continue;
     if (line.endsWith("?") && !/\b(sempre|nunca|lembra|remember|always|never)\b/i.test(line)) continue;
     items.push(line);
   }
@@ -108,9 +119,12 @@ export function extractInlineUserMemories(
     if (!matched) continue;
 
     const isGlobal = GLOBAL_PREF_HINTS.test(chunk);
-    const kind = /\b(regra|rule|nunca|never|sempre|always|proibido|obrigat[oó]rio)\b/i.test(chunk)
-      ? "rule"
-      : "preference";
+    const isTemporary = TEMPORARY_TURN_DIRECTIVE_RX.test(chunk);
+    const shouldPin = DURABLE_PIN_RX.test(chunk) && !isTemporary;
+    const kind =
+      shouldPin && /\b(regra|rule|nunca|never|sempre|always|proibido|obrigat[oó]rio)\b/i.test(chunk)
+        ? "rule"
+        : "preference";
     const targetProject = isGlobal ? GLOBAL_PROJECT_KEY : projectKey || GLOBAL_PROJECT_KEY;
     const title = cleanText(chunk, 96);
     const res = saveMemory(db, {
@@ -122,8 +136,8 @@ export function extractInlineUserMemories(
       agent,
       sessionId,
       branch,
-      salience: 0.96,
-      pinned: 1,
+      salience: shouldPin ? 0.96 : 0.86,
+      pinned: shouldPin ? 1 : 0,
       timestamp: timestamp || Date.now(),
     });
     if (res.action !== "skipped") saved.push({ ...res, kind, title });
@@ -182,7 +196,7 @@ function summarizeOutcome(assistantMessages) {
   for (let i = assistantMessages.length - 1; i >= 0; i--) {
     const lines = splitSentencesOrBullets(assistantMessages[i]);
     for (const l of lines) {
-      if (l.length >= 24 && !NOISE_OPENER.test(l) && !EPHEMERAL_OR_NOISE_RX.test(l)) {
+      if (l.length >= 24 && !NOISE_OPENER.test(l) && !EPHEMERAL_OR_NOISE_RX.test(l) && !REFUSAL_RX.test(l)) {
         return cleanText(l, 220);
       }
     }
